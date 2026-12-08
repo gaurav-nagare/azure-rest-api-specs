@@ -46,24 +46,24 @@ async function handleUnlabeled({
   targetLabel,
   actor,
   prNumber,
-}: ValidateContext) {
+}: ValidateContext): Promise<boolean> {
   const isNamespacePending =
     targetLabel.startsWith("package-name-") && targetLabel.endsWith("-pending");
   if (!isNamespacePending && targetLabel !== "package-name-review-required") {
     core.info(`${targetLabel} is not a namespace label, skipping`);
-    return;
+    return false;
   }
 
   if (ALLOWED_BOT_LOGINS.includes(actor)) {
     core.info(`${actor} is a trusted bot, allowing label removal`);
-    return;
+    return false;
   }
 
   const allApprovers: string[] = getAllApprovers(approversConfig);
   const actorLower = actor.toLowerCase();
   if (allApprovers.some((u) => u.toLowerCase() === actorLower)) {
     core.info(`${actor} is an authorized approver, allowing label removal`);
-    return;
+    return false;
   }
 
   core.warning(`${actor} is not authorized to remove ${targetLabel}, re-applying`);
@@ -81,6 +81,7 @@ async function handleUnlabeled({
     issue_number: prNumber,
     body: `⚠️ @${actor} is not authorized to remove \`${targetLabel}\`. Only authorized namespace approvers can remove namespace labels.\n\nLabel has been re-applied.`,
   });
+  return true;
 }
 
 /**
@@ -97,7 +98,7 @@ async function handleLabeled({
   isMgmt,
   labels,
   packageNamePolicy,
-}: ValidateContext & { labels: string[]; packageNamePolicy: PackageNamePolicy }) {
+}: ValidateContext & { labels: string[]; packageNamePolicy: PackageNamePolicy }): Promise<boolean> {
   let langsToApprove: string[];
 
   if (targetLabel === "package-name-approved-all") {
@@ -118,7 +119,7 @@ async function handleLabeled({
         issue_number: prNumber,
         body: `⚠️ \`package-name-approved-all\` is only available on management-plane PRs. Use per-language \`package-name-<lang>-approved\` labels instead.\n\nLabel removed.`,
       });
-      return;
+      return true;
     }
 
     langsToApprove = labels
@@ -128,7 +129,7 @@ async function handleLabeled({
     const match = targetLabel.match(/^package-name-(\w+)-approved$/);
     if (!match) {
       core.info(`${targetLabel} is not a namespace approval label`);
-      return;
+      return false;
     }
 
     // Authorization is enforced synchronously below.
@@ -168,7 +169,7 @@ async function handleLabeled({
         }),
       });
     }
-    return;
+    return true;
   }
 
   core.info(`Approving languages: ${langsToApprove.join(", ")} by ${actor}`);
@@ -278,6 +279,7 @@ async function handleLabeled({
       });
     }
   }
+  return true;
 }
 
 export type LabelChange = {
@@ -309,7 +311,7 @@ export async function validateLabelChange({
   actor,
   labels,
   packageNamePolicy,
-}: LabelChange) {
+}: LabelChange): Promise<boolean> {
   const approversConfig = createApproversConfig(packageNamePolicy);
   // Plane from resource-manager (self-healing), not the add-only "Mgmt" label (#46785).
   const isMgmt = labels.includes("resource-manager");
@@ -330,7 +332,7 @@ export async function validateLabelChange({
 
   if (!labels.includes("package-name-review-required")) {
     core.info("No namespace review, skipping");
-    return;
+    return false;
   }
 
   // Plane is derived from the labels summarize-checks reconciles (resource-manager /
@@ -340,7 +342,7 @@ export async function validateLabelChange({
   // Mirrors check-label's tri-state skip (#46785).
   if (!isMgmt && !labels.includes("data-plane")) {
     core.info("Plane not yet reconciled (no resource-manager/data-plane label), skipping");
-    return;
+    return false;
   }
 
   return await handleLabeled({
@@ -372,7 +374,7 @@ export default async function validateApproval({ github, context, core }: GitHub
     throw new Error("Pull request label event is missing a label name.");
   }
 
-  return await validateLabelChange({
+  await validateLabelChange({
     github,
     core,
     owner,

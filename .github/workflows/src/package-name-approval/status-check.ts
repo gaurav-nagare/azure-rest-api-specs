@@ -1,6 +1,8 @@
 import type { Core, GitHub, GitHubScriptArgs } from "@azure-tools/github-core/github";
 import { extractInputs } from "@azure-tools/github-core/context";
-import { PER_PAGE_MAX } from "../../../shared/src/github.ts";
+import { getLatestCommitStatuses } from "@azure-tools/github-core/commit-statuses";
+
+const STATUS_CONTEXT = "Package Name Approval";
 
 type PackageNameStatus = {
   state: "success" | "pending";
@@ -30,6 +32,8 @@ export default async function statusCheck({ github, context, core }: GitHubScrip
 
 /**
  * Report the "Package Name Approval" commit status derived from the PR's package-name labels.
+ * With `updateExistingOnly`, only a status that already exists on the commit is corrected, so a
+ * caller running before namespace detection cannot create the first status for a new head.
  */
 export async function setPackageNameStatus({
   github,
@@ -38,6 +42,7 @@ export async function setPackageNameStatus({
   repo,
   headSha,
   labels,
+  updateExistingOnly = false,
 }: {
   github: GitHub;
   core: Core;
@@ -45,6 +50,7 @@ export async function setPackageNameStatus({
   repo: string;
   headSha: string;
   labels: string[];
+  updateExistingOnly?: boolean;
 }) {
   let status: PackageNameStatus;
   if (!labels.includes("package-name-review-required")) {
@@ -69,15 +75,14 @@ export async function setPackageNameStatus({
     }
   }
 
-  const { data: statuses } = await github.rest.repos.listCommitStatusesForRef({
-    owner,
-    repo,
-    ref: headSha,
-    per_page: PER_PAGE_MAX,
-  });
-  const currentStatus = statuses.find((item) => item.context === "Package Name Approval");
+  const statuses = await getLatestCommitStatuses(github, owner, repo, headSha);
+  const currentStatus = statuses.find((item) => item.context === STATUS_CONTEXT);
+  if (!currentStatus && updateExistingOnly) {
+    core.info(`No ${STATUS_CONTEXT} status on ${headSha} yet; namespace detection will set it.`);
+    return;
+  }
   if (currentStatus?.state === status.state && currentStatus.description === status.description) {
-    core.info(`Package Name Approval status is already ${status.state}: ${status.description}`);
+    core.info(`${STATUS_CONTEXT} status is already ${status.state}: ${status.description}`);
     return;
   }
 
@@ -86,6 +91,6 @@ export async function setPackageNameStatus({
     repo,
     sha: headSha,
     ...status,
-    context: "Package Name Approval",
+    context: STATUS_CONTEXT,
   });
 }
